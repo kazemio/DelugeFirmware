@@ -1504,18 +1504,21 @@ void renderSongFX(size_t numSamples) { // LPF and stutter for song (must happen 
 	// 167763968 is 134217728 made a bit bigger so that default filter resonance doesn't reduce volume overall
 
 	if (currentSong) {
-		currentSong->globalEffectable.setupFilterSetConfig(&masterVolumeAdjustmentL, &currentSong->paramManager);
+		// If an FXClip is active, its ParamManager drives the master FX chain in place of the Song's own
+		ParamManager* masterParamManager = currentSong->getActiveMasterParamManager();
+
+		currentSong->globalEffectable.setupFilterSetConfig(&masterVolumeAdjustmentL, masterParamManager);
 		currentSong->globalEffectable.processFilters(renderingBuffer);
-		currentSong->globalEffectable.processSRRAndBitcrushing(
-		    renderingBuffer, &masterVolumeAdjustmentL, &currentSong->paramManager, ModControllableAudio::kClipUnit);
+		currentSong->globalEffectable.processSRRAndBitcrushing(renderingBuffer, &masterVolumeAdjustmentL,
+		                                                       masterParamManager, ModControllableAudio::kClipUnit);
 
 		masterVolumeAdjustmentR = masterVolumeAdjustmentL; // This might have changed in the above function calls
 
-		currentSong->globalEffectable.processStutter(renderingBuffer, &currentSong->paramManager);
+		currentSong->globalEffectable.processStutter(renderingBuffer, masterParamManager);
 
 		// And we do panning for song here too - must be post reverb, and we had to do a volume adjustment below
 		// anyway
-		int32_t pan = currentSong->paramManager.getUnpatchedValueForRender(params::UNPATCHED_PAN) >> 1;
+		int32_t pan = masterParamManager->getUnpatchedValueForRender(params::UNPATCHED_PAN) >> 1;
 
 		if (pan != 0) {
 			// Set up panning
@@ -1528,12 +1531,19 @@ void renderSongFX(size_t numSamples) { // LPF and stutter for song (must happen 
 				masterVolumeAdjustmentR = multiply_32x32_rshift32(masterVolumeAdjustmentR, amplitudeR) << 2;
 			}
 		}
+		// Master DOTT (multiband compressor) - runs pre-compressor
+		if (currentSong->globalEffectable.multibandCompressor.isEnabled()) {
+			currentSong->globalEffectable.applyMultibandCompressorParams(&currentSong->paramManager);
+			currentSong->globalEffectable.multibandCompressor.setMeteringEnabled(true);
+			currentSong->globalEffectable.multibandCompressor.render(renderingBuffer);
+		}
+
 		logAction("mastercomp start");
 
 		int32_t songVolume =
 		    getFinalParameterValueVolume(
-		        134217728, cableToLinearParamShortcut(
-		                       currentSong->paramManager.getUnpatchedValueForRender(params::UNPATCHED_VOLUME)))
+		        134217728,
+		        cableToLinearParamShortcut(masterParamManager->getUnpatchedValueForRender(params::UNPATCHED_VOLUME)))
 		    >> 1;
 		// there used to be a static subtraction of 2 nepers (natural log based dB), this is the multiplicative
 		// equivalent
@@ -2004,8 +2014,8 @@ void updateReverbParams() {
 
 		// Set the initial "highest amount found" to that of the song itself, which can't be affected by sidechain.
 		// If nothing found with more reverb, then we don't want the reverb affected by sidechain
-		int32_t highestReverbAmountFound =
-		    currentSong->paramManager.getUnpatchedValueForRender(params::UNPATCHED_REVERB_SEND_AMOUNT);
+		int32_t highestReverbAmountFound = currentSong->getActiveMasterParamManager()->getUnpatchedValueForRender(
+		    params::UNPATCHED_REVERB_SEND_AMOUNT);
 
 		for (Output* thisOutput = currentSong->firstOutput; thisOutput; thisOutput = thisOutput->next) {
 			thisOutput->getThingWithMostReverb(&soundWithMostReverb, &paramManagerWithMostReverb,

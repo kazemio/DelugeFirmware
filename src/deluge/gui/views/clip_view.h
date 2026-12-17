@@ -37,6 +37,10 @@ public:
 	ActionResult horizontalEncoderAction(int32_t offset) override;
 	int32_t getLengthChopAmount(int32_t square);
 	int32_t getLengthExtendAmount(int32_t square);
+	void doubleClipLengthAction();
+	/// In a time signature other than 4/4, lengthens a clip that isn't a whole number of bars long to the next whole
+	/// bar, leaving the new part empty. Returns whether it did (or would have, but for the maximum length).
+	bool lengthenToWholeBars();
 	void focusRegained() override;
 	ActionResult buttonAction(deluge::hid::Button b, bool on, bool inCardRoutine) override;
 

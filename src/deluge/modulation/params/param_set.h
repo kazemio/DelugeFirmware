@@ -182,9 +182,11 @@ private:
 	bool owns_resolved_;
 };
 
-// The 1 KB class holds 1,016 bytes after the allocator's header.
-static_assert(sizeof(void*) != 4 || sizeof(UnpatchedParamSet) <= 1016,
-              "UnpatchedParamSet must fit a 1 KB block on ARM");
+// Upstream keeps this in the 1 KB class (1,016 bytes after the allocator's header). Hexa's extra unpatched params
+// (DOTT, delay send, macro lanes, LFO sync) put it in the 2 KB class instead (2,040 bytes after the header), and a
+// synth's combined block a little past 4 KB, which the allocator pads only to the next power of two past 4 KB.
+static_assert(sizeof(void*) != 4 || sizeof(UnpatchedParamSet) <= 2040,
+              "UnpatchedParamSet must fit a 2 KB block on ARM");
 
 class PatchedParamSet final : public ParamSet {
 public:

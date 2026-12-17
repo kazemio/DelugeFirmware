@@ -76,6 +76,10 @@ SettingToggle menuShowBatteryLevel(RuntimeFeatureSettingType::ShowBatteryLevel);
 RoundedCornersSettingToggle menuRoundedCorners(RuntimeFeatureSettingType::RoundedCorners);
 Setting menuShortcutOverlay(RuntimeFeatureSettingType::ShortcutOverlay);
 SettingToggle menu_arp_freeze(RuntimeFeatureSettingType::ArpFreeze);
+SettingToggle menuMacros(RuntimeFeatureSettingType::MacroSystem);
+SettingToggle menuShowRealUnits(RuntimeFeatureSettingType::ShowRealUnits);
+SettingToggle menuModFXPostDOTT(RuntimeFeatureSettingType::ModFXPostDOTT);
+SettingToggle menuSpectrumAnalyzer(RuntimeFeatureSettingType::EnableSpectrumAnalyzer);
 
 std::array<MenuItem*, RuntimeFeatureSettingType::MaxElement - kNonTopLevelSettings> subMenuEntries{
     &menuDrumRandomizer,
@@ -104,7 +108,11 @@ std::array<MenuItem*, RuntimeFeatureSettingType::MaxElement - kNonTopLevelSettin
     &menuTrimFromStartOfAudioClip,
     &menuShowBatteryLevel,
     &menuShortcutOverlay,
-    &menu_arp_freeze};
+    &menu_arp_freeze,
+    &menuMacros,
+    &menuShowRealUnits,
+    &menuModFXPostDOTT,
+    &menuSpectrumAnalyzer};
 
 Settings::Settings(l10n::String name, l10n::String title) : menu_item::Submenu(name, title, subMenuEntries) {
 }

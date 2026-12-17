@@ -21,6 +21,7 @@
 #include "definitions_cxx.hpp"
 #include "deluge/dsp/granular/GranularProcessor.h"
 #include "deluge/dsp/trio/trio_fx.h"
+#include "dsp/compressor/multiband.h"
 #include "dsp/compressor/rms_feedback.h"
 #include "dsp/delay/delay.h"
 #include "dsp/smooth_distortion.h"
@@ -194,6 +195,11 @@ public:
 	ModFXType modFXType_;
 	ModFXProcessor modfx{};
 	RMSFeedbackCompressor compressor;
+	deluge::dsp::MultibandCompressor multibandCompressor;
+	CompressorMode compressorMode{CompressorMode::SINGLE};
+
+	/// Apply modulated params from UnpatchedParamSet to multiband compressor before rendering
+	void applyMultibandCompressorParams(ParamManager* paramManager);
 	GranularProcessor* grainFX{nullptr};
 	TrioFX* trioFX{nullptr}; ///< Allocated while the mod FX is the trio.
 

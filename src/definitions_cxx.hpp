@@ -236,6 +236,7 @@ enum class OutputType : uint8_t {
 	MIDI_OUT,
 	CV,
 	AUDIO,
+	AUDIO_FX,
 	NONE = 255,
 };
 
@@ -419,6 +420,12 @@ enum class ModFXType : uint8_t {
 	TRIO, ///< Three resonant band-passes (dsp/trio/trio_fx.h). Look below if you want to add another one
 };
 constexpr int32_t kNumModFXTypes = util::to_underlying(ModFXType::TRIO) + 1;
+
+enum class CompressorMode : uint8_t {
+	SINGLE,    // Single-band compressor (traditional)
+	MULTIBAND, // 3-band OTT-style multiband compressor (DOTT)
+};
+constexpr int32_t kNumCompressorModes = util::to_underlying(CompressorMode::MULTIBAND) + 1;
 
 /// To add a mode, append it and update kNumSynthModes. The build then stops at each predicate in
 /// processing/sound/synth_mode_traits.h, and at each switch on SynthMode, until the new mode's behaviour is decided.
@@ -1131,6 +1138,7 @@ enum GridMode : uint8_t {
 enum class ClipType {
 	INSTRUMENT,
 	AUDIO,
+	FX,
 };
 
 enum class LaunchStyle { DEFAULT, FILL, ONCE };
