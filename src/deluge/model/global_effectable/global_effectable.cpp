@@ -1171,6 +1171,8 @@ Delay::State GlobalEffectable::createDelayWorkingState(ParamManager& paramManage
 	    conversions.delayRate(paramManager.getUnpatchedValueForRender(params::UNPATCHED_DELAY_RATE), [](int32_t v) {
 		    return getFinalParameterValueExp(paramNeutralValues[params::GLOBAL_DELAY_RATE], cableToExpParamShortcut(v));
 	    });
+	Delay::setFeedbackFilters(delayWorkingState, paramManager.getUnpatchedValueForRender(params::UNPATCHED_DELAY_LPF),
+	                          paramManager.getUnpatchedValueForRender(params::UNPATCHED_DELAY_HPF));
 	uint32_t timePerTickInverse = playbackHandler.getTimePerInternalTickInverse(true);
 	delay.setupWorkingState(delayWorkingState, timePerTickInverse, soundComingIn);
 

@@ -23,10 +23,35 @@
 #include "memory/general_memory_allocator.h"
 #include "model/sync.h"
 #include "processing/engines/audio_engine.h"
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <ranges>
 
 extern int32_t spareRenderingBuffer[][SSI_TX_BUFFER_NUM_SAMPLES];
+
+namespace {
+// Within this of the end of the param's range, a feedback filter is off. Well inside one menu step, so only the end
+// of the knob's travel turns it off
+constexpr int32_t kFeedbackFilterOffMargin = 1 << 22;
+
+// A one-pole low-pass's coefficient for a cutoff swept exponentially from minHz to 100 times that over the param's
+// range
+int32_t feedbackFilterCoefficient(int32_t param, float minHz) {
+	float position = (static_cast<float>(param) + 2147483648.0f) * (1.0f / 4294967296.0f);
+	float hz = minHz * std::exp(position * 4.6051702f); // ln(100)
+	float coefficient = 1.0f - std::exp(-6.2831853f * hz / static_cast<float>(kSampleRate));
+	return static_cast<int32_t>(std::clamp(coefficient, 0.0f, 0.99999f) * 2147483648.0f);
+}
+} // namespace
+
+void Delay::setFeedbackFilters(State& workingState, int32_t lpfParam, int32_t hpfParam) {
+	// LPF from 200 Hz to 20 kHz, HPF from 20 Hz to 2 kHz
+	workingState.lpfCoefficient =
+	    (lpfParam > INT32_MAX - kFeedbackFilterOffMargin) ? 0 : feedbackFilterCoefficient(lpfParam, 200.0f);
+	workingState.hpfCoefficient =
+	    (hpfParam < INT32_MIN + kFeedbackFilterOffMargin) ? 0 : feedbackFilterCoefficient(hpfParam, 20.0f);
+}
 
 void Delay::informWhetherActive(bool newActive, int32_t userDelayRate) {
 
@@ -46,6 +71,10 @@ setupSecondaryBuffer:
 		prepareToBeginWriting();
 		postLPFL = 0;
 		postLPFR = 0;
+		feedbackLPFL = 0;
+		feedbackLPFR = 0;
+		feedbackHPFL = 0;
+		feedbackHPFR = 0;
 		return;
 	}
 
@@ -341,9 +370,23 @@ void Delay::process(std::span<StereoSample> buffer, const State& delayWorkingSta
 
 	// Go through what we grabbed, saturating and filtering it, sending it to the audio output buffer, and also
 	// preparing it to be fed back into the delay. All in one pass, with the filter state kept in registers
+	// The feedback filters. Each repeat goes through them again, so the repeats get darker (LPF) and thinner (HPF)
+	// as they go on. With both off, the repeats are left exactly as they were
+	const int32_t lpfCoefficient = delayWorkingState.lpfCoefficient;
+	const int32_t hpfCoefficient = delayWorkingState.hpfCoefficient;
+	const bool feedbackLPFOn = (lpfCoefficient != 0);
+	const bool feedbackHPFOn = (hpfCoefficient != 0);
+	// One-pole low-pass step, in 64 bits so that no difference between the input and the state can overflow
+	auto onePole = [](int32_t& state, int32_t in, int32_t coefficient) {
+		state += static_cast<int32_t>((static_cast<int64_t>(in) - state) * coefficient >> 31);
+	};
 	auto feedBack = [&](auto saturate, auto pingPongStereo) {
 		int32_t lpfL = postLPFL;
 		int32_t lpfR = postLPFR;
+		int32_t feedbackLPFStateL = feedbackLPFL;
+		int32_t feedbackLPFStateR = feedbackLPFR;
+		int32_t feedbackHPFStateL = feedbackHPFL;
+		int32_t feedbackHPFStateR = feedbackHPFR;
 		StereoSample* input = working_buffer.data();
 		StereoSample* output = buffer.data();
 		StereoSample* const inputEnd = input + working_buffer.size();
@@ -362,6 +405,24 @@ void Delay::process(std::span<StereoSample> buffer, const State& delayWorkingSta
 				int32_t distanceToGoR = current.r - lpfR;
 				lpfR += distanceToGoR >> 11;
 				current.r -= lpfR;
+
+				if (feedbackLPFOn) {
+					onePole(feedbackLPFStateL, current.l, lpfCoefficient);
+					onePole(feedbackLPFStateR, current.r, lpfCoefficient);
+					current.l = feedbackLPFStateL;
+					current.r = feedbackLPFStateR;
+				}
+				else {
+					// Follow the signal, so turning the LPF on starts from where the signal is, without a click
+					feedbackLPFStateL = current.l;
+					feedbackLPFStateR = current.r;
+				}
+				if (feedbackHPFOn) {
+					onePole(feedbackHPFStateL, current.l, hpfCoefficient);
+					onePole(feedbackHPFStateR, current.r, hpfCoefficient);
+					current.l -= feedbackHPFStateL;
+					current.r -= feedbackHPFStateR;
+				}
 
 				// Feedback calculation, and combination with input
 				StereoSample in = *output;
@@ -384,6 +445,12 @@ void Delay::process(std::span<StereoSample> buffer, const State& delayWorkingSta
 		}
 		postLPFL = lpfL;
 		postLPFR = lpfR;
+		feedbackLPFL = feedbackLPFStateL;
+		feedbackLPFR = feedbackLPFStateR;
+		// While it's off, the HPF lets everything through. Starting again from nothing, it removes the low end
+		// gradually rather than all at once
+		feedbackHPFL = feedbackHPFOn ? feedbackHPFStateL : 0;
+		feedbackHPFR = feedbackHPFOn ? feedbackHPFStateR : 0;
 	};
 	auto feedBackWith = [&](auto saturate) {
 		if (pingPong && AudioEngine::renderInStereo) {

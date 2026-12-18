@@ -32,7 +32,15 @@ public:
 		int32_t userDelayRate;
 		int32_t delayFeedbackAmount;
 		int32_t analog_saturation = 8;
+		// One-pole filters inside the feedback loop, as Q31 coefficients from setFeedbackFilters(). 0 is off, which
+		// leaves the repeats exactly as the legacy delay had them
+		int32_t lpfCoefficient = 0;
+		int32_t hpfCoefficient = 0;
 	};
+
+	/// Sets the working state's feedback filter coefficients from the UNPATCHED_DELAY_LPF and UNPATCHED_DELAY_HPF
+	/// param values. The LPF at its maximum and the HPF at its minimum are off
+	static void setFeedbackFilters(State& workingState, int32_t lpfParam, int32_t hpfParam);
 
 	Delay() = default;
 	Delay(const Delay& other) = delete;
@@ -75,6 +83,12 @@ public:
 
 	int32_t postLPFL;
 	int32_t postLPFR;
+
+	// The feedback filters' states. The high-pass keeps the low-pass of what it removes
+	int32_t feedbackLPFL = 0;
+	int32_t feedbackLPFR = 0;
+	int32_t feedbackHPFL = 0;
+	int32_t feedbackHPFR = 0;
 
 	int32_t prevFeedback = 0;
 

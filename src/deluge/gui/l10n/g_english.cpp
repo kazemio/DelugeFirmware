@@ -670,6 +670,8 @@ Language english{
         {STRING_FOR_DELAY_PINGPONG, "Delay pingpong"},
         {STRING_FOR_DELAY_TYPE, "Delay type"},
         {STRING_FOR_DELAY_SYNC, "Delay sync"},
+        {STRING_FOR_DELAY_LPF, "Delay LPF"},
+        {STRING_FOR_DELAY_HPF, "Delay HPF"},
         {STRING_FOR_NORMAL, "Normal"},
         {STRING_FOR_SEND_TO_SIDECHAIN, "Send to sidechain"},
         {STRING_FOR_SYNC, "Sync"},
