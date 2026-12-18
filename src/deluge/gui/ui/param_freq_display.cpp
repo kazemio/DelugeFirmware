@@ -80,6 +80,8 @@ enum class FreqParam {
 	MB_RELEASE,
 	MB_BAND_LEVEL,
 	MB_OUTPUT_GAIN,
+	DELAY_LPF,
+	DELAY_HPF,
 };
 
 enum class Unit { HZ, SECONDS, DECIBELS };
@@ -127,6 +129,12 @@ FreqParam identify(params::Kind kind, int32_t paramID) {
 		}
 		if (paramID == params::UNPATCHED_MB_COMPRESSOR_LOW_CROSSOVER) {
 			return FreqParam::MB_LOW_CROSSOVER;
+		}
+		if (paramID == params::UNPATCHED_DELAY_LPF) {
+			return FreqParam::DELAY_LPF;
+		}
+		if (paramID == params::UNPATCHED_DELAY_HPF) {
+			return FreqParam::DELAY_HPF;
 		}
 		if (paramID == params::UNPATCHED_MB_COMPRESSOR_HIGH_CROSSOVER) {
 			return FreqParam::MB_HIGH_CROSSOVER;
@@ -288,6 +296,14 @@ float computeValue(FreqParam which, float paramValue, Unit& unit) {
 		float samples = std::clamp(274877906944.0f / rate, 1.0f, 88200.0f);
 		unit = Unit::SECONDS;
 		return samples / (float)kSampleRate;
+	}
+	case FreqParam::DELAY_LPF:
+	case FreqParam::DELAY_HPF: {
+		// Delay feedback filters (Delay::setFeedbackFilters): min * 100^position over the param's range, LPF from
+		// 200 Hz, HPF from 20 Hz. Each end is off, shown as the end of the sweep
+		float position = (paramValue + 2147483648.0f) / 4294967296.0f;
+		float minHz = (which == FreqParam::DELAY_LPF) ? 200.0f : 20.0f;
+		return minHz * std::pow(100.0f, position);
 	}
 	case FreqParam::MB_LOW_CROSSOVER:
 		// DOTT crossovers (mod_controllable_audio.cpp applyMultibandCompressorParams):
