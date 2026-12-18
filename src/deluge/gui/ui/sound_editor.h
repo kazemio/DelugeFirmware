@@ -221,6 +221,11 @@ private:
 	/// Setup shortcut blinking by finding the given menu item in the provided item map
 	void setupShortcutsBlinkFromTable(MenuItem const* currentItem,
 	                                  MenuItem const* const items[kDisplayWidth][kDisplayHeight]);
+	/// Like setupShortcutsBlinkFromTable, but second-layer items blink yellow on their double-press pad
+	void setupGlobalShortcutsBlink(MenuItem const* currentItem,
+	                               MenuItem const* const items[kDisplayWidth][kDisplayHeight]);
+	/// Flip to a pad's second layer when it's pressed again while its shortcut is open, else back to the first
+	bool toggleSecondLayerShortcut(int32_t x, int32_t y);
 	bool beginScreen(MenuItem* oldMenuItem = nullptr);
 	void endScreen();
 	uint8_t getActualParamFromScreen(uint8_t screen);

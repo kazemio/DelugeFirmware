@@ -1146,6 +1146,28 @@ void SoundEditor::setupShortcutsBlinkFromTable(MenuItem const* const currentItem
 	}
 }
 
+void SoundEditor::setupGlobalShortcutsBlink(MenuItem const* const currentItem,
+                                            MenuItem const* const items[kDisplayWidth][kDisplayHeight]) {
+	for (auto x = 0; x < kDisplayWidth; ++x) {
+		for (auto y = 0; y < kDisplayHeight; ++y) {
+			if (paramShortcutsForGlobalSecondLayer[x][y] == currentItem) {
+				setupShortcutBlink(x, y, 0, 0b00000011 /* yellow */);
+				return;
+			}
+		}
+	}
+	setupShortcutsBlinkFromTable(currentItem, items);
+}
+
+bool SoundEditor::toggleSecondLayerShortcut(int32_t x, int32_t y) {
+	secondLayerShortcutsToggled =
+	    getCurrentMenuItem() != nullptr && x == currentParamShortcutX && y == currentParamShortcutY
+	            && getCurrentMenuItem()->getParamKind() != modulation::params::Kind::PATCH_CABLE
+	        ? !secondLayerShortcutsToggled
+	        : false;
+	return secondLayerShortcutsToggled;
+}
+
 void SoundEditor::updatePadLightsFor(MenuItem* currentItem) {
 	if (inNoteRowEditor() || inNoteEditor()) {
 		return;
@@ -1175,20 +1197,20 @@ void SoundEditor::updatePadLightsFor(MenuItem* currentItem) {
 
 		// Global song parameters (this check seems very sketchy...)
 		if (!rootUIIsClipMinderScreen()) {
-			setupShortcutsBlinkFromTable(currentItem, paramShortcutsForSongView);
+			setupGlobalShortcutsBlink(currentItem, paramShortcutsForSongView);
 		}
 		// For Kit Instrument Clip with Affect Entire Enabled
 		else if ((getCurrentOutputType() == OutputType::KIT) && (getCurrentInstrumentClip()->affectEntire)
 		         && setupKitGlobalFXMenu) {
-			setupShortcutsBlinkFromTable(currentItem, paramShortcutsForKitGlobalFX);
+			setupGlobalShortcutsBlink(currentItem, paramShortcutsForKitGlobalFX);
 		}
 		// For AudioClips...
 		else if (getCurrentClip()->type == ClipType::AUDIO) {
-			setupShortcutsBlinkFromTable(currentItem, paramShortcutsForAudioClips);
+			setupGlobalShortcutsBlink(currentItem, paramShortcutsForAudioClips);
 		}
 		// FX clips use the song-view menus/shortcuts (they edit the song-master FX chain)
 		else if (getCurrentClip()->type == ClipType::FX) {
-			setupShortcutsBlinkFromTable(currentItem, paramShortcutsForSongView);
+			setupGlobalShortcutsBlink(currentItem, paramShortcutsForSongView);
 		}
 		// Or for Gate drums
 		else if (editingGateDrumRow()) {
@@ -1613,6 +1635,16 @@ ActionResult SoundEditor::potentialShortcutPadAction(int32_t x, int32_t y, bool 
 		// session views (arranger, song, performance)
 		auto [potential_item, do_sound_checks] = get_basic_shortcut_action(x, y, kitAffectEntire);
 		item = potential_item;
+		// Song, audio, FX and kit affect-entire views: same double-press second layer as sounds
+		if (!do_sound_checks && item != nullptr) {
+			MenuItem* const secondLayerItem = paramShortcutsForGlobalSecondLayer[x][y];
+			if (secondLayerItem == nullptr) {
+				secondLayerShortcutsToggled = false;
+			}
+			else if (toggleSecondLayerShortcut(x, y)) {
+				item = secondLayerItem;
+			}
+		}
 		if (do_sound_checks) {
 			D_PRINTLN("doing sound checks");
 			if (isDxShortcutLayoutActive()) {
@@ -1711,13 +1743,7 @@ ActionResult SoundEditor::potentialShortcutPadAction(int32_t x, int32_t y, bool 
 				}
 
 				// Replace the current shortcut with a second layer shortcut if the pad was pressed twice
-				secondLayerShortcutsToggled =
-				    getCurrentMenuItem() != nullptr && x == currentParamShortcutX && y == currentParamShortcutY
-				            && getCurrentMenuItem()->getParamKind() != modulation::params::Kind::PATCH_CABLE
-				        ? !secondLayerShortcutsToggled
-				        : false;
-
-				if (secondLayerShortcutsToggled) {
+				if (toggleSecondLayerShortcut(x, y)) {
 					if (const auto secondLayerItem = paramShortcutsForSoundsSecondLayer[x][y];
 					    secondLayerItem != nullptr) {
 						item = secondLayerItem;
