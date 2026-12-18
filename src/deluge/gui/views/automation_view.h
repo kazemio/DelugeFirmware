@@ -33,7 +33,7 @@
 // four entries are the macro automation lanes (skipped while the macro feature is off, and always
 // on kit rows); they are lane selections only, never target destinations.
 constexpr int32_t kNumMacroLanesForAutomation = 4;
-constexpr int32_t kNumNonGlobalParamsForAutomation = 93;
+constexpr int32_t kNumNonGlobalParamsForAutomation = 95;
 namespace deluge::gui {
 extern const std::array<std::pair<deluge::modulation::params::Kind, deluge::modulation::params::ParamType>,
                         kNumNonGlobalParamsForAutomation>
@@ -44,7 +44,7 @@ using deluge::gui::nonGlobalParamsForAutomation;
 // Audio-clip / kit-global params in automation-view scroll order. Also the canonical destination
 // order for the macro system's GLOBAL-target pickers. Like the synth list above, the first four
 // entries are the macro automation lanes (lane selections only, never target destinations).
-constexpr int32_t kNumGlobalParamsForAutomation = 45;
+constexpr int32_t kNumGlobalParamsForAutomation = 47;
 namespace deluge::gui {
 extern const std::array<std::pair<deluge::modulation::params::Kind, deluge::modulation::params::ParamType>,
                         kNumGlobalParamsForAutomation>

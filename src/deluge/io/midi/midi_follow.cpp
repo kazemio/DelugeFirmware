@@ -267,6 +267,10 @@ void MidiFollow::initDefaultMappings() {
 	soundParamToCC[params::UNPATCHED_START + params::UNPATCHED_SAMPLE_RATE_REDUCTION] = 63;
 	ccToSoundParam[69] = params::UNPATCHED_START + params::UNPATCHED_DELAY_SEND;
 	soundParamToCC[params::UNPATCHED_START + params::UNPATCHED_DELAY_SEND] = 69;
+	ccToSoundParam[66] = params::UNPATCHED_START + params::UNPATCHED_DELAY_LPF;
+	soundParamToCC[params::UNPATCHED_START + params::UNPATCHED_DELAY_LPF] = 66;
+	ccToSoundParam[68] = params::UNPATCHED_START + params::UNPATCHED_DELAY_HPF;
+	soundParamToCC[params::UNPATCHED_START + params::UNPATCHED_DELAY_HPF] = 68;
 	ccToSoundParam[70] = params::LOCAL_LPF_MORPH;
 	soundParamToCC[params::LOCAL_LPF_MORPH] = 70;
 	ccToSoundParam[71] = params::LOCAL_LPF_RESONANCE;
@@ -406,6 +410,10 @@ void MidiFollow::initDefaultMappings() {
 	globalParamToCC[params::UNPATCHED_BITCRUSHING] = 62;
 	ccToGlobalParam[63] = params::UNPATCHED_SAMPLE_RATE_REDUCTION;
 	globalParamToCC[params::UNPATCHED_SAMPLE_RATE_REDUCTION] = 63;
+	ccToGlobalParam[66] = params::UNPATCHED_DELAY_LPF;
+	globalParamToCC[params::UNPATCHED_DELAY_LPF] = 66;
+	ccToGlobalParam[68] = params::UNPATCHED_DELAY_HPF;
+	globalParamToCC[params::UNPATCHED_DELAY_HPF] = 68;
 	ccToGlobalParam[70] = params::UNPATCHED_LPF_MORPH;
 	globalParamToCC[params::UNPATCHED_LPF_MORPH] = 70;
 	ccToGlobalParam[71] = params::UNPATCHED_LPF_RES;

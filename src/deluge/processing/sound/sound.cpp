@@ -2637,6 +2637,8 @@ void Sound::render(ModelStackWithThreeMainThings* modelStack, std::span<StereoSa
 	delayWorkingState.sendAmount =
 	    (int32_t)(((uint32_t)paramManager->getUnpatchedValueForRender(params::UNPATCHED_DELAY_SEND) + 2147483648u)
 	              >> 1);
+	Delay::setFeedbackFilters(delayWorkingState, paramManager->getUnpatchedValueForRender(params::UNPATCHED_DELAY_LPF),
+	                          paramManager->getUnpatchedValueForRender(params::UNPATCHED_DELAY_HPF));
 	uint32_t timePerTickInverse = playbackHandler.getTimePerInternalTickInverse(true);
 	delay.setupWorkingState(delayWorkingState, timePerTickInverse, !voices_.empty());
 	delayWorkingState.analog_saturation = 8;

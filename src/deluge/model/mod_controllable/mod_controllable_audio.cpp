@@ -172,6 +172,10 @@ PLACE_SDRAM_TEXT void ModControllableAudio::initParams(ParamManager* paramManage
 	// Full send = the legacy behaviour where all dry audio enters the delay
 	unpatchedParams->params[params::UNPATCHED_DELAY_SEND].setCurrentValueBasicForSetup(2147483647);
 
+	// The delay's feedback filters start off (LPF fully open, HPF fully closed), which is the legacy delay
+	unpatchedParams->params[params::UNPATCHED_DELAY_LPF].setCurrentValueBasicForSetup(2147483647);
+	unpatchedParams->params[params::UNPATCHED_DELAY_HPF].setCurrentValueBasicForSetup(-2147483648);
+
 	// Multiband compressor default params
 	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_CHARACTER].setCurrentValueBasicForSetup(0);
 	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_LOW_CROSSOVER].setCurrentValueBasicForSetup(ONE_Q31 / 4);
@@ -769,6 +773,10 @@ void ModControllableAudio::writeParamAttributesToFile(Serializer& writer, ParamM
 	                                       writeAutomation, false, valuesForOverride);
 	unpatchedParams->writeParamAsAttribute(writer, "saturation", params::UNPATCHED_SATURATION, writeAutomation, false,
 	                                       valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "delayLPF", params::UNPATCHED_DELAY_LPF, writeAutomation, false,
+	                                       valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "delayHPF", params::UNPATCHED_DELAY_HPF, writeAutomation, false,
+	                                       valuesForOverride);
 
 	// Multiband compressor params
 	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorCharacter", params::UNPATCHED_MB_COMPRESSOR_CHARACTER,
@@ -1002,6 +1010,14 @@ bool ModControllableAudio::readParamTagFromFile(Deserializer& reader, char const
 	else if (!strcmp(tagName, "saturation")) {
 		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_SATURATION, readAutomationUpToPos);
 		reader.exitTag("saturation");
+	}
+	else if (!strcmp(tagName, "delayLPF")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_DELAY_LPF, readAutomationUpToPos);
+		reader.exitTag("delayLPF");
+	}
+	else if (!strcmp(tagName, "delayHPF")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_DELAY_HPF, readAutomationUpToPos);
+		reader.exitTag("delayHPF");
 	}
 
 	// Multiband compressor params
