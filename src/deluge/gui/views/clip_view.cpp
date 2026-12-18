@@ -28,6 +28,7 @@
 #include "model/action/action_logger.h"
 #include "model/clip/clip.h"
 #include "model/consequence/consequence_clip_horizontal_shift.h"
+#include "model/consequence/consequence_instrument_clip_multiply.h"
 #include "model/song/song.h"
 #include "playback/mode/playback_mode.h"
 #include "playback/mode/session.h"
@@ -487,6 +488,92 @@ bool ClipView::maybeRenderShortcutsOverview(uint32_t whichRows, RGB image[][kDis
 		renderedShortcutOverview = false;
 	}
 	return false;
+}
+
+// The "multiply" gesture (shift + horizontal encoder press): doubles the Clip's length and
+// duplicates its content into the new half - notes and automation for instrument clips (via
+// InstrumentClip::increaseLengthWithRepeats), automation only for FX clips (their override).
+// Lives here on ClipView so every clip editor view shares one implementation.
+void ClipView::doubleClipLengthAction() {
+
+	// In an odd time signature, a clip that isn't whole bars long is first lengthened to the next whole bar, so that
+	// doubling it then repeats whole bars. 4/4 doubles as it always has. (Audio clips double as they always have.)
+	if (getCurrentClip()->type != ClipType::AUDIO && lengthenToWholeBars()) {
+		return;
+	}
+
+	// If too big...
+	if (getCurrentClip()->loopLength > (kMaxSequenceLength >> 1)) {
+		display->displayPopup(deluge::l10n::get(deluge::l10n::String::STRING_FOR_MAXIMUM_LENGTH_REACHED));
+		return;
+	}
+
+	Action* action = actionLogger.getNewAction(ActionType::CLIP_MULTIPLY, ActionAddition::NOT_ALLOWED);
+
+	// Add the ConsequenceClipMultiply to the Action. This must happen before calling doubleClipLength(), which may add
+	// note changes and deletions, because when redoing, those have to happen after (and they'll have no effect at all,
+	// but who cares)
+	if (action) {
+		void* consMemory = GeneralMemoryAllocator::get().allocLowSpeed(sizeof(ConsequenceInstrumentClipMultiply));
+
+		if (consMemory) {
+			ConsequenceInstrumentClipMultiply* newConsequence = new (consMemory) ConsequenceInstrumentClipMultiply();
+			action->addConsequence(newConsequence);
+		}
+	}
+
+	// Double the length, and duplicate the Clip content too
+	currentSong->doubleClipLength(getCurrentClip(), action);
+
+	zoomToMax(false);
+
+	if (action) {
+		action->xZoomClip[AFTER] = currentSong->xZoom[NAVIGATION_CLIP];
+		action->xScrollClip[AFTER] = currentSong->xScroll[NAVIGATION_CLIP];
+	}
+
+	displayZoomLevel();
+
+	if (display->haveOLED()) {
+		display->consoleText("Clip multiplied");
+	}
+}
+
+bool ClipView::lengthenToWholeBars() {
+	Clip* clip = getCurrentClip();
+	const TimeSignature& signature = clip->getEffectiveTimeSignature(*currentSong);
+	if (signature.isDefault()) {
+		return false;
+	}
+	const auto bar = static_cast<int32_t>(signature.barLength(currentSong->getBarLength()));
+	const int32_t remainder = clip->loopLength % bar;
+	if (remainder == 0) {
+		return false;
+	}
+
+	const int32_t newLength = clip->loopLength - remainder + bar;
+	if (newLength > kMaxSequenceLength) {
+		display->displayPopup(deluge::l10n::get(deluge::l10n::String::STRING_FOR_MAXIMUM_LENGTH_REACHED));
+		return true;
+	}
+
+	Action* action = lengthenClip(newLength);
+
+	if (!zoomToMax(false)) {
+		uiNeedsRendering(getRootUI(), 0xFFFFFFFF, 0);
+	}
+
+	if (action) {
+		action->xZoomClip[AFTER] = currentSong->xZoom[NAVIGATION_CLIP];
+		action->xScrollClip[AFTER] = currentSong->xScroll[NAVIGATION_CLIP];
+	}
+
+	displayZoomLevel();
+
+	if (display->haveOLED()) {
+		display->consoleText("Clip lengthened to whole bars");
+	}
+	return true;
 }
 
 } // namespace deluge::gui

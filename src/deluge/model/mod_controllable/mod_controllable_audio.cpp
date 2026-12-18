@@ -20,6 +20,7 @@
 #include "definitions_cxx.hpp"
 #include "deluge/dsp/granular/GranularProcessor.h"
 #include "deluge/model/settings/runtime_feature_settings.h"
+#include "dsp/spectrum/spectrum_analyzer.h"
 #include "dsp/stereo_sample.h"
 #include "gui/l10n/l10n.h"
 #include "gui/ui/ui.h"
@@ -51,6 +52,7 @@
 #include <arm_neon.h>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <utility>
 
 namespace params = deluge::modulation::params;
@@ -93,6 +95,9 @@ ModControllableAudio::ModControllableAudio() {
 }
 
 ModControllableAudio::~ModControllableAudio() {
+	// Covers every deletion path, including song swap while the SPECTRUM screen is open, where the
+	// UIs get nullified without endSession() ever firing.
+	spectrumAnalyzer.clearIfTarget(this);
 	// delay.discardBuffers(); // No! The DelayBuffers will themselves destruct and do this
 	delete grainFX;
 	delete trioFX;
@@ -119,6 +124,10 @@ PLACE_SDRAM_TEXT void ModControllableAudio::cloneFrom(ModControllableAudio* othe
 	midi_knobs = other->midi_knobs; // Could fail if no RAM... not too big a concern
 	delay = other->delay;
 	stutterConfig = other->stutterConfig;
+	// Multiband compressor state
+	compressorMode = other->compressorMode;
+	multibandCompressor.setEnabledZone(other->multibandCompressor.getEnabledZone());
+	multibandCompressor.setCrossoverType(other->multibandCompressor.getCrossoverType());
 }
 
 PLACE_SDRAM_TEXT void ModControllableAudio::initParams(ParamManager* paramManager) {
@@ -159,6 +168,90 @@ PLACE_SDRAM_TEXT void ModControllableAudio::initParams(ParamManager* paramManage
 
 	unpatchedParams->params[params::UNPATCHED_SIDECHAIN_SHAPE].setCurrentValueBasicForSetup(-601295438);
 	unpatchedParams->params[params::UNPATCHED_COMPRESSOR_THRESHOLD].setCurrentValueBasicForSetup(0);
+
+	// Full send = the legacy behaviour where all dry audio enters the delay
+	unpatchedParams->params[params::UNPATCHED_DELAY_SEND].setCurrentValueBasicForSetup(2147483647);
+
+	// Multiband compressor default params
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_CHARACTER].setCurrentValueBasicForSetup(0);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_LOW_CROSSOVER].setCurrentValueBasicForSetup(ONE_Q31 / 4);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_HIGH_CROSSOVER].setCurrentValueBasicForSetup(ONE_Q31 / 2);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_THRESHOLD].setCurrentValueBasicForSetup(ONE_Q31 / 2);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_RATIO].setCurrentValueBasicForSetup(0);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_ATTACK].setCurrentValueBasicForSetup(ONE_Q31 / 4);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_RELEASE].setCurrentValueBasicForSetup(ONE_Q31 / 4);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_SKEW].setCurrentValueBasicForSetup(ONE_Q31 / 2);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_LOW_LEVEL].setCurrentValueBasicForSetup(ONE_Q31 / 2);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_MID_LEVEL].setCurrentValueBasicForSetup(ONE_Q31 / 2);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_HIGH_LEVEL].setCurrentValueBasicForSetup(ONE_Q31 / 2);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_OUTPUT_GAIN].setCurrentValueBasicForSetup(ONE_Q31 / 2);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_VIBE].setCurrentValueBasicForSetup(0);
+	unpatchedParams->params[params::UNPATCHED_MB_COMPRESSOR_BLEND].setCurrentValueBasicForSetup(ONE_Q31); // 100% wet
+}
+
+void ModControllableAudio::applyMultibandCompressorParams(ParamManager* paramManager) {
+	const auto values = paramManager->unpatchedRenderValues();
+
+	// Character (Feel) - controls width, knee, timing, skew variations
+	q31_t character = values.get(params::UNPATCHED_MB_COMPRESSOR_CHARACTER);
+	multibandCompressor.setCharacter(character);
+
+	// Crossover frequencies (exponential mapping from q31_t to Hz)
+	q31_t lowCrossover = values.get(params::UNPATCHED_MB_COMPRESSOR_LOW_CROSSOVER);
+	q31_t highCrossover = values.get(params::UNPATCHED_MB_COMPRESSOR_HIGH_CROSSOVER);
+
+	// Low crossover: 50Hz-2000Hz
+	constexpr float kLowMinFreq = 50.0f;
+	constexpr float kLowMaxFreq = 2000.0f;
+	float lowNormalized = static_cast<float>(lowCrossover) / ONE_Q31f;
+	float lowFreqHz = kLowMinFreq * std::pow(kLowMaxFreq / kLowMinFreq, lowNormalized);
+
+	// High crossover: 200Hz-8000Hz
+	constexpr float kHighMinFreq = 200.0f;
+	constexpr float kHighMaxFreq = 8000.0f;
+	float highNormalized = static_cast<float>(highCrossover) / ONE_Q31f;
+	float highFreqHz = kHighMinFreq * std::pow(kHighMaxFreq / kHighMinFreq, highNormalized);
+
+	// Ensure minimum gap between crossovers
+	constexpr float kMinGap = 100.0f;
+	if (highFreqHz < lowFreqHz + kMinGap) {
+		highFreqHz = lowFreqHz + kMinGap;
+	}
+
+	multibandCompressor.setLowCrossover(lowFreqHz);
+	multibandCompressor.setHighCrossover(highFreqHz);
+
+	// Linked controls for all bands
+	q31_t threshold = values.get(params::UNPATCHED_MB_COMPRESSOR_THRESHOLD);
+	q31_t ratio = values.get(params::UNPATCHED_MB_COMPRESSOR_RATIO);
+	q31_t attack = values.get(params::UNPATCHED_MB_COMPRESSOR_ATTACK);
+	q31_t release = values.get(params::UNPATCHED_MB_COMPRESSOR_RELEASE);
+	q31_t skew = values.get(params::UNPATCHED_MB_COMPRESSOR_SKEW);
+	multibandCompressor.setAllThresholds(threshold);
+	multibandCompressor.setAllRatios(ratio);
+	multibandCompressor.setAllAttacks(attack);
+	multibandCompressor.setAllReleases(release);
+	multibandCompressor.setUpDownSkew(skew);
+
+	// Per-band output levels
+	q31_t lowLevel = values.get(params::UNPATCHED_MB_COMPRESSOR_LOW_LEVEL);
+	q31_t midLevel = values.get(params::UNPATCHED_MB_COMPRESSOR_MID_LEVEL);
+	q31_t highLevel = values.get(params::UNPATCHED_MB_COMPRESSOR_HIGH_LEVEL);
+	multibandCompressor.getBand(0).setOutputLevel(lowLevel);
+	multibandCompressor.getBand(1).setOutputLevel(midLevel);
+	multibandCompressor.getBand(2).setOutputLevel(highLevel);
+
+	// Master output gain
+	q31_t outputGain = values.get(params::UNPATCHED_MB_COMPRESSOR_OUTPUT_GAIN);
+	multibandCompressor.setOutputGain(outputGain);
+
+	// Vibe (phase relationships)
+	q31_t vibe = values.get(params::UNPATCHED_MB_COMPRESSOR_VIBE);
+	multibandCompressor.setVibe(vibe);
+
+	// Wet/dry blend
+	q31_t blend = values.get(params::UNPATCHED_MB_COMPRESSOR_BLEND);
+	multibandCompressor.setBlend(blend);
 }
 
 void ModControllableAudio::processFX(std::span<StereoSample> buffer, ModFXType modFXType, int32_t modFXRate,
@@ -574,6 +667,8 @@ void ModControllableAudio::writeAttributesToFile(Serializer& writer) {
 	if (clippingAmount) {
 		writer.writeAttribute("clippingAmount", clippingAmount);
 	}
+	// Multiband compressor state
+	multibandCompressor.writeToFile(writer);
 }
 
 void ModControllableAudio::writeTagsToFile(Serializer& writer, bool savingSong) {
@@ -673,6 +768,41 @@ void ModControllableAudio::writeParamAttributesToFile(Serializer& writer, ParamM
 	unpatchedParams->writeParamAsAttribute(writer, "compressorThreshold", params::UNPATCHED_COMPRESSOR_THRESHOLD,
 	                                       writeAutomation, false, valuesForOverride);
 	unpatchedParams->writeParamAsAttribute(writer, "saturation", params::UNPATCHED_SATURATION, writeAutomation, false,
+	                                       valuesForOverride);
+
+	// Multiband compressor params
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorCharacter", params::UNPATCHED_MB_COMPRESSOR_CHARACTER,
+	                                       writeAutomation, true, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorLowCrossover",
+	                                       params::UNPATCHED_MB_COMPRESSOR_LOW_CROSSOVER, writeAutomation, true,
+	                                       valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorHighCrossover",
+	                                       params::UNPATCHED_MB_COMPRESSOR_HIGH_CROSSOVER, writeAutomation, true,
+	                                       valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorThreshold", params::UNPATCHED_MB_COMPRESSOR_THRESHOLD,
+	                                       writeAutomation, true, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorRatio", params::UNPATCHED_MB_COMPRESSOR_RATIO,
+	                                       writeAutomation, true, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorAttack", params::UNPATCHED_MB_COMPRESSOR_ATTACK,
+	                                       writeAutomation, true, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorRelease", params::UNPATCHED_MB_COMPRESSOR_RELEASE,
+	                                       writeAutomation, true, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorSkew", params::UNPATCHED_MB_COMPRESSOR_SKEW,
+	                                       writeAutomation, true, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorLowLevel", params::UNPATCHED_MB_COMPRESSOR_LOW_LEVEL,
+	                                       writeAutomation, true, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorMidLevel", params::UNPATCHED_MB_COMPRESSOR_MID_LEVEL,
+	                                       writeAutomation, true, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorHighLevel", params::UNPATCHED_MB_COMPRESSOR_HIGH_LEVEL,
+	                                       writeAutomation, true, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorOutputGain",
+	                                       params::UNPATCHED_MB_COMPRESSOR_OUTPUT_GAIN, writeAutomation, true,
+	                                       valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorVibe", params::UNPATCHED_MB_COMPRESSOR_VIBE,
+	                                       writeAutomation, true, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "mbCompressorBlend", params::UNPATCHED_MB_COMPRESSOR_BLEND,
+	                                       writeAutomation, true, valuesForOverride);
+	unpatchedParams->writeParamAsAttribute(writer, "delaySend", params::UNPATCHED_DELAY_SEND, writeAutomation, false,
 	                                       valuesForOverride);
 
 	unpatchedParams->writeParamAsAttribute(writer, "arpeggiatorGate", params::UNPATCHED_ARP_GATE, writeAutomation);
@@ -874,6 +1004,83 @@ bool ModControllableAudio::readParamTagFromFile(Deserializer& reader, char const
 		reader.exitTag("saturation");
 	}
 
+	// Multiband compressor params
+	else if (!strcmp(tagName, "mbCompressorCharacter")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_CHARACTER,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorCharacter");
+	}
+	else if (!strcmp(tagName, "mbCompressorLowCrossover")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_LOW_CROSSOVER,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorLowCrossover");
+	}
+	else if (!strcmp(tagName, "mbCompressorHighCrossover")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_HIGH_CROSSOVER,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorHighCrossover");
+	}
+	else if (!strcmp(tagName, "mbCompressorThreshold")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_THRESHOLD,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorThreshold");
+	}
+	else if (!strcmp(tagName, "mbCompressorRatio")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_RATIO,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorRatio");
+	}
+	else if (!strcmp(tagName, "mbCompressorAttack")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_ATTACK,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorAttack");
+	}
+	else if (!strcmp(tagName, "mbCompressorRelease")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_RELEASE,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorRelease");
+	}
+	else if (!strcmp(tagName, "mbCompressorSkew")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_SKEW,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorSkew");
+	}
+	else if (!strcmp(tagName, "mbCompressorLowLevel")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_LOW_LEVEL,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorLowLevel");
+	}
+	else if (!strcmp(tagName, "mbCompressorMidLevel")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_MID_LEVEL,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorMidLevel");
+	}
+	else if (!strcmp(tagName, "mbCompressorHighLevel")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_HIGH_LEVEL,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorHighLevel");
+	}
+	else if (!strcmp(tagName, "mbCompressorOutputGain")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_OUTPUT_GAIN,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorOutputGain");
+	}
+	else if (!strcmp(tagName, "mbCompressorVibe")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_VIBE,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorVibe");
+	}
+	else if (!strcmp(tagName, "mbCompressorBlend")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_MB_COMPRESSOR_BLEND,
+		                           readAutomationUpToPos);
+		reader.exitTag("mbCompressorBlend");
+	}
+
+	else if (!strcmp(tagName, "delaySend")) {
+		unpatchedParams->readParam(reader, unpatchedParamsSummary, params::UNPATCHED_DELAY_SEND, readAutomationUpToPos);
+		reader.exitTag("delaySend");
+	}
+
 	// Arpeggiator stuff
 
 	else if (!strcmp(tagName, "arpeggiatorGate")) {
@@ -1014,6 +1221,11 @@ Error ModControllableAudio::readTagFromFile(Deserializer& reader, char const* ta
 	}
 
 	// Arpeggiator
+
+	// Multiband compressor state
+	else if (multibandCompressor.readTag(reader, tagName)) {
+		// Reading handled internally
+	}
 
 	else if (!strcmp(tagName, "arpeggiator") && arpSettings != nullptr) {
 		// Set default values in case they are not configured
@@ -1459,6 +1671,8 @@ char const* ModControllableAudio::getHPFModeDisplayName() {
 		return l10n::get(STRING_FOR_SVF_BAND);
 	case FilterMode::SVF_NOTCH:
 		return l10n::get(STRING_FOR_SVF_NOTCH);
+	case FilterMode::SVF_HP24:
+		return l10n::get(STRING_FOR_24DB_SVF);
 	default:
 		return l10n::get(STRING_FOR_NONE);
 	}

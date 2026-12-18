@@ -73,6 +73,10 @@ enum RuntimeFeatureSettingType : uint32_t {
 	RoundedCorners,
 	ShortcutOverlay,
 	ArpFreeze, // NOLINT(readability-identifier-naming): named like the other settings
+	MacroSystem,
+	ShowRealUnits,
+	ModFXPostDOTT,
+	EnableSpectrumAnalyzer,
 	MaxElement // Keep as boundary
 };
 

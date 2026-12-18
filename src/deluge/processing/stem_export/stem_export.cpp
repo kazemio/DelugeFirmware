@@ -57,6 +57,7 @@ StemExport stemExport{};
 
 StemExport::StemExport() {
 	currentStemExportType = StemExportType::CLIP;
+	currentStemKind = StemExportType::CLIP;
 	processStarted = false;
 	stopRecording = false;
 
@@ -76,6 +77,7 @@ StemExport::StemExport() {
 	includeKitFX = false;
 	renderOffline = true;
 	exportMixdown = false;
+	includeKitRows = false;
 
 	timePlaybackStopped = 0xFFFFFFFF;
 	timeThereWasLastSomeActivity = 0xFFFFFFFF;
@@ -90,6 +92,7 @@ PLACE_SDRAM_TEXT void StemExport::startStemExportProcess(StemExportType stemExpo
 	stopPlayback();
 
 	currentStemExportType = stemExportType;
+	currentStemKind = stemExportType;
 	processStarted = true;
 
 	// exit save UI mode and turn off save button LED
@@ -184,8 +187,7 @@ void StemExport::startOutputRecordingUntilLoopEndAndSilence() {
 				channel = AudioInputChannel::OUTPUT;
 			}
 		}
-		bool normalization =
-		    currentStemExportType == StemExportType::DRUM ? allowNormalizationForDrums : allowNormalization;
+		bool normalization = currentStemKind == StemExportType::DRUM ? allowNormalizationForDrums : allowNormalization;
 		audioRecorder.beginOutputRecording(AudioRecordingFolder::STEMS, channel, writeLoopEndPos(), normalization);
 		if (audioRecorder.recordingSource > AudioInputChannel::NONE) {
 			stopRecording = true;
@@ -296,7 +298,7 @@ int32_t StemExport::disarmAllInstrumentsForStemExport(StemExportType stemExportT
 				*/
 				OutputType outputType = output->type;
 				if (!output->mutedInArrangementMode && !output->isEmpty(false) && outputType != OutputType::MIDI_OUT
-				    && outputType != OutputType::CV) {
+				    && outputType != OutputType::CV && outputType != OutputType::AUDIO_FX) {
 					output->exportStem = true;
 					totalNumStemsToExport++;
 				}
@@ -449,9 +451,15 @@ int32_t StemExport::disarmAllClipsForStemExport() {
 				    2) the output type is not MIDI or CV
 				*/
 				OutputType outputType = clip->output->type;
-				if (!clip->isEmpty(false) && outputType != OutputType::MIDI_OUT && outputType != OutputType::CV) {
+				if (!clip->isEmpty(false) && outputType != OutputType::MIDI_OUT && outputType != OutputType::CV
+				    && outputType != OutputType::AUDIO_FX) {
 					clip->exportStem = true;
 					totalNumStemsToExport++;
+					// a clip run with kit rows on also writes one stem per exportable row of each kit clip
+					if (includeKitRows && currentStemExportType == StemExportType::CLIP
+					    && outputType == OutputType::KIT) {
+						totalNumStemsToExport += countExportableKitRows((InstrumentClip*)clip);
+					}
 				}
 				else {
 					clip->exportStem = false;
@@ -556,6 +564,11 @@ int32_t StemExport::exportClipStems(StemExportType stemExportType) {
 				});
 
 				finishCurrentStemExport(stemExportType, clip->activeIfNoSolo);
+
+				// kit rows on: follow the kit clip's mixed stem with one stem per row, same folder
+				if (includeKitRows && clip->output->type == OutputType::KIT && isUIModeActive(UI_MODE_STEM_EXPORT)) {
+					exportDrumStemsForClip((InstrumentClip*)clip, false);
+				}
 			}
 			// in the event that stem exporting is cancelled while iterating through clips
 			// break out of the loop
@@ -571,25 +584,38 @@ int32_t StemExport::exportClipStems(StemExportType stemExportType) {
 	return totalNumClips;
 }
 
+/// a note row is exported as its own drum stem if all these conditions are met:
+///  1) the note row is not muted
+///  2) the note row is not empty (it has notes)
+///  3) it has a drum assigned to it
+///  4) the drum assigned to it is a sound drum
+static bool noteRowIsExportable(NoteRow* noteRow) {
+	return noteRow != nullptr && noteRow->drum != nullptr && noteRow->drum->type == DrumType::SOUND && !noteRow->muted
+	       && !noteRow->hasNoNotes();
+}
+
 namespace {
 /// Indexed by choke group number, 1-8; [0] is left unused.
 using RowsPerChokeGroup = std::array<int32_t, deluge::drum::kMaxChokeGroup + 1>;
 
-/// The choke group of a row armed by disarmAllDrumsForStemExport(), or 0 if the row isn't armed or
-/// its drum isn't in CHOKE mode. Every drum carries a chokeGroup, defaulting to 1, but it only
-/// means anything in CHOKE mode: a POLY drum left in group 1 chokes nothing and is cut off by
-/// nothing, so it records on its own.
-uint8_t armedChokeGroupOf(NoteRow* noteRow) {
-	// only SOUND drums are ever armed
-	if (noteRow == nullptr || !noteRow->exportStem) {
-		return 0;
-	}
+/// The choke group of a SOUND drum's row, or 0 if its drum isn't in CHOKE mode. Every drum carries a chokeGroup,
+/// defaulting to 1, but it only means anything in CHOKE mode: a POLY drum left in group 1 chokes nothing and is cut off
+/// by nothing, so it records on its own.
+uint8_t chokeGroupOfSoundDrum(NoteRow* noteRow) {
 	auto* soundDrum = static_cast<SoundDrum*>(noteRow->drum);
 	if (soundDrum->polyphonic != PolyphonyMode::CHOKE || soundDrum->chokeGroup < deluge::drum::kMinChokeGroup
 	    || soundDrum->chokeGroup > deluge::drum::kMaxChokeGroup) {
 		return 0;
 	}
 	return soundDrum->chokeGroup;
+}
+
+uint8_t armedChokeGroupOf(NoteRow* noteRow) {
+	// only SOUND drums are ever armed
+	if (noteRow == nullptr || !noteRow->exportStem) {
+		return 0;
+	}
+	return chokeGroupOfSoundDrum(noteRow);
 }
 
 RowsPerChokeGroup countArmedRowsPerChokeGroup(InstrumentClip* clip, int32_t totalNumNoteRows) {
@@ -634,16 +660,33 @@ int32_t chokeGroupLoopLength(InstrumentClip* clip, int32_t totalNumNoteRows, uin
 }
 } // namespace
 
-/// disarms and prepares all the drums so that they can be exported
-int32_t StemExport::disarmAllDrumsForStemExport() {
-	// when we begin stem export, we haven't exported any drums yet, so initialize these variables
-	numStemsExported = 0;
-	totalNumStemsToExport = 0;
-	currentSong->xScroll[NAVIGATION_CLIP] = 0;
+/// how many of this kit clip's rows would be exported as drum stems
+/// (the drums of a choke group record together, so a group counts as one stem however many rows it has)
+int32_t StemExport::countExportableKitRows(InstrumentClip* clip) {
+	int32_t count = 0;
+	RowsPerChokeGroup rowsPerGroup{};
+	int32_t totalNumNoteRows = clip->noteRows.getNumElements();
+	for (int32_t idxNoteRow = 0; idxNoteRow < totalNumNoteRows; ++idxNoteRow) {
+		NoteRow* noteRow = clip->noteRows.getElement(idxNoteRow);
+		if (noteRowIsExportable(noteRow)) {
+			count++;
+			uint8_t group = chokeGroupOfSoundDrum(noteRow);
+			if (group != 0) {
+				rowsPerGroup[group]++;
+			}
+		}
+	}
+	for (int32_t rows : rowsPerGroup) {
+		if (rows > 1) {
+			count -= rows - 1;
+		}
+	}
+	return count;
+}
 
-	InstrumentClip* clip = getCurrentInstrumentClip();
-	OutputType outputType = clip->output->type;
-
+/// disarms and prepares all the drums of this kit clip so that they can be exported
+/// addToTotal: count the exportable rows into totalNumStemsToExport (false when the caller already counted them)
+int32_t StemExport::disarmAllDrumsForStemExport(InstrumentClip* clip, bool addToTotal) {
 	// when we trigger stem export, we don't know how many drums there are yet
 	// so get the number and store it so we only need to ping getNumElements once
 	int32_t totalNumNoteRows = clip->noteRows.getNumElements();
@@ -653,16 +696,11 @@ int32_t StemExport::disarmAllDrumsForStemExport() {
 		for (int32_t idxNoteRow = 0; idxNoteRow < totalNumNoteRows; ++idxNoteRow) {
 			NoteRow* thisNoteRow = clip->noteRows.getElement(idxNoteRow);
 			if (thisNoteRow != nullptr) {
-				/* export drum stem if all these conditions are met:
-				    1) the note row is not muted
-				    2) the note row is not empty (it has notes)
-				    3) it has a drum assigned to it
-				    4) the drum assigned to it is a sound drum
-				*/
-				if (thisNoteRow->drum != nullptr && thisNoteRow->drum->type == DrumType::SOUND && !thisNoteRow->muted
-				    && !thisNoteRow->hasNoNotes()) {
+				if (noteRowIsExportable(thisNoteRow)) {
 					thisNoteRow->exportStem = true;
-					totalNumStemsToExport++;
+					if (addToTotal) {
+						totalNumStemsToExport++;
+					}
 				}
 				else {
 					thisNoteRow->exportStem = false;
@@ -673,9 +711,11 @@ int32_t StemExport::disarmAllDrumsForStemExport() {
 		}
 
 		// the drums of a choke group record together, so a group is one stem however many rows it has
-		for (int32_t rows : countArmedRowsPerChokeGroup(clip, totalNumNoteRows)) {
-			if (rows > 1) {
-				totalNumStemsToExport -= rows - 1;
+		if (addToTotal) {
+			for (int32_t rows : countArmedRowsPerChokeGroup(clip, totalNumNoteRows)) {
+				if (rows > 1) {
+					totalNumStemsToExport -= rows - 1;
+				}
 			}
 		}
 	}
@@ -684,9 +724,8 @@ int32_t StemExport::disarmAllDrumsForStemExport() {
 }
 
 /// set drum mutes back to their previous state (before exporting stems)
-void StemExport::restoreAllDrumMutes(int32_t totalNumNoteRows) {
+void StemExport::restoreAllDrumMutes(InstrumentClip* clip, int32_t totalNumNoteRows) {
 	// iterate through all the drums to restore previous mute states
-	InstrumentClip* clip = getCurrentInstrumentClip();
 	for (int32_t idxNoteRow = 0; idxNoteRow < totalNumNoteRows; ++idxNoteRow) {
 		NoteRow* thisNoteRow = clip->noteRows.getElement(idxNoteRow);
 		if (thisNoteRow != nullptr) {
@@ -695,22 +734,41 @@ void StemExport::restoreAllDrumMutes(int32_t totalNumNoteRows) {
 	}
 }
 
-/// iterates through all drums, arming one drum at a time for recording
-/// drums that share a choke group are armed and recorded together instead, so that they cut each
+/// standalone drum export: exports the rows of the kit clip currently open in clip view
+/// drums that share a choke group are armed and recorded together, so that they cut each
 /// other off in the stem the way they do when the song plays
-/// simulates the button combo action of pressing record + play twice to enable resample
-/// and stop recording at the end of the arrangement
 int32_t StemExport::exportDrumStems(StemExportType stemExportType) {
 	// need to disarm all the other clips so that we can export just this kit clip
 	int32_t totalNumClips = disarmAllClipsForStemExport();
+	// disarming the clips counted the clips - a drum run counts rows instead
+	numStemsExported = 0;
+	totalNumStemsToExport = 0;
+	currentSong->xScroll[NAVIGATION_CLIP] = 0;
+
+	int32_t totalNumNoteRows = exportDrumStemsForClip(getCurrentInstrumentClip(), true);
+
+	// set clip mutes back to their previous state (before exporting stems)
+	restoreAllClipMutes(totalNumClips);
+
+	return totalNumNoteRows;
+}
+
+/// iterates through this kit clip's drums, arming one drum at a time for recording
+/// simulates the button combo action of pressing record + play twice to enable resample
+/// and stop recording at the end of the row's loop length
+/// used by the standalone drum export (clip view) and by a clip export with kit rows on (song view),
+/// so it must not assume this clip is the one currently open
+int32_t StemExport::exportDrumStemsForClip(InstrumentClip* clip, bool addToTotal) {
 	// prepare all the drums for stem export
-	int32_t totalNumNoteRows = disarmAllDrumsForStemExport();
+	int32_t totalNumNoteRows = disarmAllDrumsForStemExport(clip, addToTotal);
+
+	// the stems written from here on are drum stems, whatever kind of run this is
+	StemExportType kindBefore = currentStemKind;
+	currentStemKind = StemExportType::DRUM;
 
 	if (totalNumNoteRows != 0) {
 		// now we're going to iterate through all drums to find the ones that should be exported
-		InstrumentClip* clip = getCurrentInstrumentClip();
 		Output* output = clip->output;
-		OutputType outputType = output->type;
 		RowsPerChokeGroup rowsPerGroup = countArmedRowsPerChokeGroup(clip, totalNumNoteRows);
 		std::array<bool, deluge::drum::kMaxChokeGroup + 1> groupExported{};
 		for (int32_t idxNoteRow = totalNumNoteRows - 1; idxNoteRow >= 0; --idxNoteRow) {
@@ -739,7 +797,7 @@ int32_t StemExport::exportDrumStems(StemExportType stemExportType) {
 
 				// a group's stem is named after the group rather than any one of its drums
 				SoundDrum* drum = chokeGroup != 0 ? nullptr : (SoundDrum*)thisNoteRow->drum;
-				bool started = startCurrentStemExport(stemExportType, output, thisNoteRow->muted, idxNoteRow,
+				bool started = startCurrentStemExport(StemExportType::DRUM, output, thisNoteRow->muted, idxNoteRow,
 				                                      thisNoteRow->exportStem, drum, chokeGroup);
 
 				if (!started) {
@@ -763,7 +821,7 @@ int32_t StemExport::exportDrumStems(StemExportType stemExportType) {
 					         || playbackHandler.isEitherClockActive());
 				});
 
-				finishCurrentStemExport(stemExportType, thisNoteRow->muted);
+				finishCurrentStemExport(StemExportType::DRUM, thisNoteRow->muted);
 
 				if (chokeGroup != 0) {
 					// mute the rest of the group again so it isn't heard in the stems that follow
@@ -779,9 +837,11 @@ int32_t StemExport::exportDrumStems(StemExportType stemExportType) {
 	}
 
 	// set drum mutes back to their previous state (before exporting stems)
-	restoreAllDrumMutes(totalNumNoteRows);
-	// set clip mutes back to their previous state (before exporting stems)
-	restoreAllClipMutes(totalNumClips);
+	restoreAllDrumMutes(clip, totalNumNoteRows);
+	// the clip goes back to muted - the caller restores the real mute state at the end of the run
+	clip->activeIfNoSolo = false;
+
+	currentStemKind = kindBefore;
 
 	return totalNumNoteRows;
 }
@@ -818,7 +878,7 @@ bool StemExport::startCurrentStemExport(StemExportType stemExportType, Output* o
 
 	// we haven't exported all the track / clips yet
 	// so display the number of tracks / clips we've exported so far
-	displayStemExportProgress(stemExportType);
+	displayStemExportProgress(currentStemExportType);
 
 	return true;
 }
@@ -887,7 +947,7 @@ void StemExport::updateScrollPosition(StemExportType stemExportType, int32_t ind
 		currentSong->arrangementYScroll = indexNumber - kDisplayHeight;
 		arrangerView.repopulateOutputsOnScreen(false);
 	}
-	else if (stemExportType == StemExportType::DRUM) {
+	else if (stemExportType == StemExportType::DRUM && currentStemExportType == StemExportType::DRUM) {
 		// reset clip view scrolling so we're back at the top left of the kit
 		currentSong->xScroll[NAVIGATION_CLIP] = 0;
 		getCurrentInstrumentClip()->yScroll = indexNumber - kDisplayHeight;
@@ -916,7 +976,7 @@ void StemExport::displayStemExportProgressOLED(StemExportType stemExportType) {
 	exportStatus.append(" of ");
 	exportStatus.appendInt(totalNumStemsToExport);
 	if (stemExportType == StemExportType::CLIP) {
-		exportStatus.append(" clips");
+		exportStatus.append(includeKitRows ? " stems" : " clips");
 	}
 	else if (stemExportType == StemExportType::TRACK) {
 		exportStatus.append(" instruments");
